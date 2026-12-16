@@ -11,6 +11,7 @@ import com.chaihq.webapp.services.EmailService;
 import com.chaihq.webapp.services.SignIn;
 import com.chaihq.webapp.services.UserService;
 import com.chaihq.webapp.utilities.Constants;
+import com.chaihq.webapp.utilities.SignupRules;
 import com.chaihq.webapp.utilities.Util;
 import com.chaihq.webapp.validator.UserValidator;
 import org.apache.commons.io.Charsets;
@@ -130,11 +131,17 @@ public class UsersController {
     @RequestMapping(value = "/registration", method = RequestMethod.POST)
     public String registration(@ModelAttribute("user") User userForm, BindingResult bindingResult,
                                @RequestParam(value = "companyName", required = false) String companyName, Model model) {
+        userForm.setFirstName(SignupRules.tidy(userForm.getFirstName()));
+        userForm.setLastName(SignupRules.tidy(userForm.getLastName()));
+        userForm.setEmail(SignupRules.tidy(userForm.getEmail()));
+        companyName = SignupRules.tidy(companyName);
+
         userValidator.validate(userForm, bindingResult);
-        if (companyName == null || companyName.isBlank()) {
-            model.addAttribute("companyNameError", "Enter your company or team name.");
+        boolean companyNameValid = SignupRules.isValidOrganizationName(companyName);
+        if (!companyNameValid) {
+            model.addAttribute("companyNameError", "Enter your company or team name (2 to 100 characters, no links).");
         }
-        if (bindingResult.hasErrors() || companyName == null || companyName.isBlank()) {
+        if (bindingResult.hasErrors() || !companyNameValid) {
             model.addAttribute("companyName", companyName);
             return "registration";
         }
@@ -168,7 +175,8 @@ public class UsersController {
 
     @PostMapping("/login-magic")
     public String loginMagic(@ModelAttribute("user") User user, Model model) {
-        User existingUser = userRepository.findByEmail(user.getEmail());
+        String email = SignupRules.tidy(user.getEmail());
+        User existingUser = SignupRules.isValidEmail(email) ? userRepository.findByEmail(email) : null;
         model.addAttribute("user", new User());
 
         if (existingUser == null) {
@@ -223,10 +231,17 @@ public class UsersController {
                 user.getToken().getBytes(StandardCharsets.UTF_8));
     }
 
+    // At most one link per address every few minutes, so the forms can't be used to flood someone's inbox.
+    // Inside that window the link already sent keeps working; we just don't send another.
     private void sendLoginLink(User user) {
+        if (SignupRules.sentRecently(user.getTokenExpirationDate())) {
+            log.info("Not sending another login link to user {}: one went out less than {} minutes ago",
+                    user.getId(), SignupRules.RESEND_MINUTES);
+            return;
+        }
         String token = generateToken();
         Calendar expirationDate = Calendar.getInstance();
-        expirationDate.add(Calendar.HOUR, 1);
+        expirationDate.add(Calendar.MINUTE, SignupRules.LINK_TTL_MINUTES);
         user.setToken(hashToken(token));
         user.setTokenExpirationDate(expirationDate);
         user.setTokenUsedDate(null);
@@ -262,6 +277,8 @@ public class UsersController {
 
         User currentUser = (User) httpSession.getAttribute(Constants.CURRENT_USER);
         userForm.setEmail(currentUser.getEmail());
+        userForm.setFirstName(SignupRules.tidy(userForm.getFirstName()));
+        userForm.setLastName(SignupRules.tidy(userForm.getLastName()));
 
         System.out.println("userForm.getEmail: " + userForm.getEmail());
         System.out.println("userForm.getFirstName: " + userForm.getFirstName());
